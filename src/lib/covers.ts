@@ -2,11 +2,20 @@
 // send Access-Control-Allow-Origin: *, so we call them straight from the
 // browser with no key and no proxy.
 
+export type CoverKind =
+  /** indexed for the exact ISBN in the book: the cover that came with it */
+  | "isbn"
+  /** the cover Open Library indexes for the work: original publisher art */
+  | "work"
+  /** extra scans uploaded to an edition: fan art and variants */
+  | "edition";
+
 export interface CoverResult {
   url: string; // full-size cover image URL
   thumbUrl: string;
   alt: string;
   source: string;
+  kind: CoverKind;
 }
 
 const SEARCH_URL = "https://openlibrary.org/search.json";
@@ -85,11 +94,12 @@ async function fetchJson(url: string): Promise<unknown> {
 }
 
 /**
- * Collect unique covers for a query from Open Library:
- * 1. the primary cover of each search hit (one call),
- * 2. every cover on the top editions — publisher scans and community
- *    uploads both live there, so the grid shows all the available art,
- * 3. an ISBN probe for hits with no indexed cover.
+ * Collect unique covers for a query from Open Library, ordered so the
+ * book's own art comes first and fan art follows it:
+ * 1. an ISBN probe for hits with no indexed cover (the exact book),
+ * 2. the primary cover of the closest search hits (original art),
+ * 3. every cover on the top editions (fan art and variants),
+ * 4. the remaining hits' primary covers.
  * All endpoints are CORS-enabled with no key.
  */
 export async function searchCovers(
@@ -110,21 +120,21 @@ export async function searchCovers(
   };
   const docs = (data.docs ?? []).slice(0, limit * 3);
 
-  const out: CoverResult[] = [];
+  const workCovers: CoverResult[] = [];
   const seen = new Set<string>();
-  const push = (coverId: number, alt: string) => {
+  const pushWork = (coverId: number, alt: string) => {
     const id = safeCoverId(coverId);
-    if (!id || out.length >= limit || seen.has(`id:${id}`)) return;
+    if (!id || workCovers.length >= limit || seen.has(`id:${id}`)) return;
     seen.add(`id:${id}`);
     const [url, thumbUrl] = coverUrl("id", String(id));
-    out.push({ url, thumbUrl, alt, source: "Open Library" });
+    workCovers.push({ url, thumbUrl, alt, source: "Open Library", kind: "work" });
   };
 
   // 1. primary cover of each search hit, no extra calls needed
   const noCover: OlDoc[] = [];
   for (const doc of docs) {
     if (doc.cover_i) {
-      push(
+      pushWork(
         doc.cover_i,
         [doc.title, doc.author_name?.[0], doc.first_publish_year]
           .filter(Boolean)
@@ -147,11 +157,54 @@ export async function searchCovers(
     }
     if (editionKeys.length >= 8) break;
   }
-  const editions = await Promise.allSettled(
+  // 2. start the edition fetches now; the results land after the probes
+  const editionPromise = Promise.allSettled(
     editionKeys.map((key) =>
       fetchJson(`https://openlibrary.org${key}.json`),
     ),
   );
+
+  // 3. ISBN probe for hits whose covers are not indexed, all in parallel:
+  // each probe downloads the image to tell real covers from the stub
+  const probes = await Promise.all(
+    noCover.map(async (doc) => {
+      for (const isbn of (doc.isbn ?? []).slice(0, 2)) {
+        const bare = safeIsbn(isbn);
+        if (!bare || seen.has(`isbn:${bare}`)) continue;
+        seen.add(`isbn:${bare}`);
+        const [url, thumbUrl] = coverUrl("isbn", bare);
+        try {
+          const probe = await fetch(url, { signal: AbortSignal.timeout(8000) });
+          if (probe.ok && (await looksLikeCover(await probe.blob()))) {
+            return {
+              url,
+              thumbUrl,
+              alt: [doc.title, doc.author_name?.[0]].filter(Boolean).join(" — "),
+              source: "Open Library",
+              kind: "isbn" as const,
+            } satisfies CoverResult;
+          }
+        } catch {
+          /* this ISBN is a dead end, try the next */
+        }
+      }
+      return null;
+    }),
+  );
+
+  // assemble in display order: the exact book first, then the closest
+  // matches' original art, then fan art from the top editions, then the
+  // remaining hits so the grid never runs out of options
+  const out: CoverResult[] = [];
+  const push = (cover: CoverResult) => {
+    if (out.length >= limit || seen.has(cover.url)) return;
+    seen.add(cover.url);
+    out.push(cover);
+  };
+  for (const probe of probes) if (probe) push(probe);
+  for (const cover of workCovers.slice(0, 6)) push(cover);
+  const editions = await editionPromise;
+  const fanArt: CoverResult[] = [];
   for (const res of editions) {
     if (res.status !== "fulfilled") continue;
     const ed = res.value as OlEdition;
@@ -159,35 +212,21 @@ export async function searchCovers(
       .filter(Boolean)
       .join(" — ");
     for (const coverId of ed.covers ?? []) {
-      if (coverId) push(coverId, alt || "Open Library edition");
+      const id = safeCoverId(coverId);
+      if (!id || seen.has(`id:${id}`)) continue;
+      seen.add(`id:${id}`);
+      const [url, thumbUrl] = coverUrl("id", String(id));
+      fanArt.push({
+        url,
+        thumbUrl,
+        alt: alt || "Open Library edition",
+        source: "Open Library",
+        kind: "edition",
+      });
     }
   }
-
-  // 3. ISBN probe for hits whose covers are not indexed (slow path:
-  // each probe downloads the image to tell real covers from the stub)
-  for (const doc of noCover) {
-    if (out.length >= limit) break;
-    for (const isbn of (doc.isbn ?? []).slice(0, 2)) {
-      const bare = safeIsbn(isbn);
-      if (!bare || seen.has(`isbn:${bare}`)) continue;
-      seen.add(`isbn:${bare}`);
-      const [url, thumbUrl] = coverUrl("isbn", bare);
-      try {
-        const probe = await fetch(url, { signal: AbortSignal.timeout(8000) });
-        if (probe.ok && (await looksLikeCover(await probe.blob()))) {
-          out.push({
-            url,
-            thumbUrl,
-            alt: [doc.title, doc.author_name?.[0]].filter(Boolean).join(" — "),
-            source: "Open Library",
-          });
-          break;
-        }
-      } catch {
-        /* this ISBN is a dead end, try the next */
-      }
-    }
-  }
+  for (const cover of fanArt.slice(0, 10)) push(cover);
+  for (const cover of workCovers.slice(6)) push(cover);
   return out;
 }
 
@@ -201,7 +240,13 @@ export async function coverForIsbn(isbn: string): Promise<CoverResult | null> {
     if (!res.ok) return null;
     const blob = await res.blob();
     if (!(await looksLikeCover(blob))) return null;
-    return { url, thumbUrl, alt: `ISBN ${bare}`, source: "Open Library" };
+    return {
+      url,
+      thumbUrl,
+      alt: `ISBN ${bare}`,
+      source: "Open Library",
+      kind: "isbn",
+    };
   } catch {
     return null;
   }

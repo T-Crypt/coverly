@@ -138,6 +138,14 @@ export default function App() {
         ? [isbnCover, ...found.filter((c) => c.url !== isbnCover.url)]
         : found;
       setItems(merged);
+      // keep the user's pick if it survived this search; otherwise
+      // preselect the first tile, the book's own cover, so a
+      // non-technical user can press download without choosing
+      setChoice((prev) => {
+        if (prev && merged.some((c) => c.url === prev.url)) return prev;
+        const first = merged[0];
+        return first ? { url: first.url, alt: first.alt } : null;
+      });
       if (merged.length === 0 && error) {
         setStatus("error");
         setSearchError(error);

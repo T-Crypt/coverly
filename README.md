@@ -91,6 +91,11 @@ npm install
 npm run dev   # vite on :5173
 ```
 
+To republish to a lab Docker guest, copy `.deploy.env.example` to
+`.deploy.env`, fill in the Proxmox target, and run `scripts/deploy.sh`.
+It tars the checkout, pushes it through the host, rebuilds the container
+there, and waits for the container healthcheck to report healthy.
+
 One browser rule to know: service workers only run on `localhost` or over
 HTTPS. Over plain `http://<lan-ip>` the app works fully (drop, swap,
 download) but the browser will not offer "install as app" and offline mode

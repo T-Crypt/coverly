@@ -109,7 +109,7 @@ export default function CoverPanel({
           >
             {status === "loading" && "Searching Open Library…"}
             {status === "ready" && items.length > 0 &&
-              `${items.length} cover${items.length === 1 ? "" : "s"} from Open Library — tap one, then download`}
+              `${items.length} cover${items.length === 1 ? "" : "s"} from Open Library — original covers first, tap one, then download`}
           </div>
 
           <div className="mt-3 min-h-0 flex-1 overflow-y-auto">
@@ -154,22 +154,29 @@ export default function CoverPanel({
             {status === "ready" && items.length > 0 && (
               <ul className="grid grid-cols-3 gap-3 sm:grid-cols-4">
                 {items
-                  .filter((item) => !broken.includes(item.url))
-                  .map((item) => {
+                  .map((item, index) => ({ item, index }))
+                  .filter(({ item }) => !broken.includes(item.url))
+                  .map(({ item, index }) => {
                   const selected = item.url === selectedUrl;
+                  const original = item.kind === "isbn" || index === 0;
                   return (
                     <li key={item.url}>
                       <button
                         type="button"
                         aria-pressed={selected}
-                        aria-label={`Use this cover: ${item.alt}`}
+                        aria-label={`Use this cover: ${item.alt}${original ? ", the book's own cover" : ""}`}
                         onClick={() => onPickRemote(item)}
-                        className={`block aspect-10/16 w-full cursor-pointer overflow-hidden rounded-lg border outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus ${
+                        className={`relative block aspect-10/16 w-full cursor-pointer overflow-hidden rounded-lg border outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus ${
                           selected
                             ? "border-accent ring-2 ring-accent"
                             : "border-line hover:border-brand"
                         }`}
                       >
+                        {original && (
+                          <span className="absolute top-1 left-1 rounded bg-brand/95 px-1.5 py-0.5 text-[10px] font-semibold text-white">
+                            Original cover
+                          </span>
+                        )}
                         <img
                           src={useFull.has(item.url) ? item.url : item.thumbUrl}
                           alt=""
