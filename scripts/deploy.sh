@@ -14,7 +14,7 @@ TARBALL=$(mktemp /tmp/coverly-src.XXXXXX.tgz)
 trap 'rm -f "$TARBALL"' EXIT
 
 tar czf "$TARBALL" \
-  --exclude=node_modules --exclude=dist --exclude=dev-dist \
+  --exclude=.git --exclude=node_modules --exclude=dist --exclude=dev-dist \
   --exclude=test/samples --exclude=test/out \
   -C "$(dirname "$REPO")" "$(basename "$REPO")"
 
@@ -26,4 +26,11 @@ ssh "$PVE" "pct push $CT /var/tmp/coverly-src.tgz /tmp/coverly-src.tgz && \
     rm /tmp/coverly-src.tgz && cd $DEST && \
     docker compose build && docker compose up -d'"
 
-echo "deployed: ssh $PVE -> CT $CT -> $DEST (docker compose ps to check)"
+# wait for the container healthcheck instead of trusting that up -d worked
+ssh "$PVE" "pct exec $CT -- sh -c 'for i in \$(seq 1 30); do \
+  s=\$(docker inspect -f \"{{.State.Health.Status}}\" coverly 2>/dev/null || echo starting); \
+  [ \"\$s\" = healthy ] && break; \
+  sleep 2; done; \
+  docker ps --filter name=coverly --format \"{{.Names}} {{.Status}} {{.Ports}}\"'"
+
+echo "deployed: ssh $PVE -> CT $CT -> $DEST"
